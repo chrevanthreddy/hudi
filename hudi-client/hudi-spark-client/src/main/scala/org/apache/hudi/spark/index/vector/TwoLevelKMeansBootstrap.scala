@@ -31,9 +31,10 @@ import scala.collection.mutable.ArrayBuffer
  * All leaf-level math is float32; MLlib's double Vectors are confined to the coarse fit.
  *
  * Training is metric-independent: centroids are means, fitted by Euclidean k-means. Assignment
- * ranks centroids by the index metric; for COSINE and DOT_PRODUCT it calls the same
- * [[VectorDistanceMetric#compute]] the query pruner uses, so the cluster a vector is stored in is
- * the cluster a query for that vector probes first.
+ * ranks centroids by the index metric; for COSINE and DOT_PRODUCT it calls
+ * [[VectorDistanceMetric#compute]], the formula the query pruner evaluates, so the cluster a vector
+ * is stored in is the cluster a query for that vector probes first (up to a tie at float precision:
+ * the pruner sums the same terms in another order).
  */
 object TwoLevelKMeansBootstrap {
 
@@ -332,7 +333,7 @@ object TwoLevelKMeansBootstrap {
 
   /**
    * Ranking distance of `v` to centroid `c` under the model's metric. L2 is the full squared
-   * distance; every other metric is exactly the query pruner's [[VectorDistanceMetric#compute]].
+   * distance; every other metric is [[VectorDistanceMetric#compute]], the query pruner's formula.
    */
   private def distance(m: TwoLevelModel, v: Array[Float], vNormSq: Double, c: Array[Float], cNormSq: Float): Double =
     if (m.metric == VectorDistanceMetric.L2) l2SqWithNorm(v, c, cNormSq) + vNormSq

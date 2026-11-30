@@ -56,13 +56,15 @@ import java.util.Set;
  * rebuild or LIRE maintenance, so it can be loaded once and reused across queries
  * until the Hudi timeline advances.
  *
- * <p>Typical memory footprint: ~12 MB for K=4096, D=768 (dominated by centroids).
+ * <p>Typical memory footprint: ~12 MB for K=4096, D=768 (dominated by centroids), twice that once a search
+ * has probed it (the centroid search keeps a flat copy).
  *
  * <p>This class is engine-agnostic (lives in hudi-common) so Spark, Trino, and
  * Flink can all share the same caching behavior.
  *
- * <p>Thread safety: instances are immutable after construction. The owning index
- * support class is responsible for atomic replacement on cache invalidation.
+ * <p>Thread safety: instances are immutable after construction, apart from the centroid search,
+ * which is built once on first use. The owning index support class is responsible for atomic
+ * replacement on cache invalidation.
  */
 public final class VectorIndexMetadataCache implements Serializable {
 
@@ -80,6 +82,11 @@ public final class VectorIndexMetadataCache implements Serializable {
   private final Map<Integer, ClusterManifest> clusterManifests;
   private final String lastContiguousSourceInstant;
   private final String validForInstant;
+  /**
+   * The centroid search, built on first use: it holds a flat copy of the centroids, as large as {@link #centroids},
+   * so it is built once per generation and metric. Driver-only, so never serialized.
+   */
+  private transient volatile VectorIndexPruner pruner;
 
   /**
    * Compact representation of one cluster's manifest metadata.
@@ -355,15 +362,29 @@ public final class VectorIndexMetadataCache implements Serializable {
 
   /**
    * Finds the top-P closest clusters to the query vector.
-   * Linear scan over centroids; HNSW routing replaces this later.
+   * Linear scan over every centroid, so the result is exact; see {@link VectorIndexPruner#findTopClusters}.
    */
   public int[] findTopClusters(float[] queryVector, int numProbes, VectorDistanceMetric metric) {
     if (centroids == null || centroids.length == 0) {
       return new int[0];
     }
     int effectiveProbes = Math.min(Math.max(1, numProbes), centroids.length);
-    VectorIndexPruner pruner = new VectorIndexPruner(centroids, metric);
-    return pruner.findTopClusters(queryVector, effectiveProbes);
+    return pruner(metric).findTopClusters(queryVector, effectiveProbes);
+  }
+
+  /** This generation's centroid search for {@code metric}, built on first use and rebuilt if the metric changes. */
+  private VectorIndexPruner pruner(VectorDistanceMetric metric) {
+    VectorIndexPruner current = pruner;
+    if (current == null || current.metric() != metric) {
+      synchronized (this) {
+        current = pruner;
+        if (current == null || current.metric() != metric) {
+          current = new VectorIndexPruner(centroids, metric);
+          pruner = current;
+        }
+      }
+    }
+    return current;
   }
 
   /**
