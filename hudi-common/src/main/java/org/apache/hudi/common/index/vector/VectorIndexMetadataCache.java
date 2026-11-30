@@ -78,6 +78,7 @@ public final class VectorIndexMetadataCache implements Serializable {
   private final boolean residualEncoding;
   private final int defaultShardCount;
   private final Map<Integer, ClusterManifest> clusterManifests;
+  private final String bootstrapInstant;
   private final String lastContiguousSourceInstant;
   private final String validForInstant;
 
@@ -119,6 +120,7 @@ public final class VectorIndexMetadataCache implements Serializable {
                                    boolean residualEncoding,
                                    int defaultShardCount,
                                    Map<Integer, ClusterManifest> clusterManifests,
+                                   String bootstrapInstant,
                                    String lastContiguousSourceInstant,
                                    String validForInstant) {
     this.centroids = centroids;
@@ -130,6 +132,7 @@ public final class VectorIndexMetadataCache implements Serializable {
     this.residualEncoding = residualEncoding;
     this.defaultShardCount = Math.max(1, defaultShardCount);
     this.clusterManifests = Collections.unmodifiableMap(clusterManifests);
+    this.bootstrapInstant = bootstrapInstant;
     this.lastContiguousSourceInstant = lastContiguousSourceInstant;
     this.validForInstant = validForInstant;
   }
@@ -346,6 +349,8 @@ public final class VectorIndexMetadataCache implements Serializable {
         residualEncoding,
         activeManifest.getShardCount(),
         clusterManifests,
+        activeManifest.getBootstrapInstant() == null
+            ? null : activeManifest.getBootstrapInstant().toString(),
         activeManifest.getVerifiedFrontier() == null
             ? null : activeManifest.getVerifiedFrontier().toString(),
         currentInstant);
@@ -424,6 +429,14 @@ public final class VectorIndexMetadataCache implements Serializable {
 
   public Map<Integer, ClusterManifest> getClusterManifests() {
     return clusterManifests;
+  }
+
+  /**
+   * The source data-write instant the generation's bootstrap baseline includes, or null when the manifest does
+   * not record one. Every posting the bootstrap wrote points at a file group as of this instant.
+   */
+  public String getBootstrapInstant() {
+    return bootstrapInstant;
   }
 
   public String getLastContiguousSourceInstant() {

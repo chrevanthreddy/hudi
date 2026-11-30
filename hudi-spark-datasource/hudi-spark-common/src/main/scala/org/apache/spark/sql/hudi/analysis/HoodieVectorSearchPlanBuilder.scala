@@ -21,7 +21,7 @@ import org.apache.hudi.SparkAdapterSupport
 import org.apache.hudi.client.common.HoodieSparkEngineContext
 import org.apache.hudi.common.config.HoodieMetadataConfig
 import org.apache.hudi.common.config.TypedProperties
-import org.apache.hudi.common.index.vector.{ScoredVectorPostingMatch, VectorDistanceMetric, VectorIndexArbiter, VectorIndexMdtSearchUtils, VectorIndexMetadataCache, VectorIndexOptions, VectorPostingMatch, VectorStalePolicy}
+import org.apache.hudi.common.index.vector.{ScoredVectorPostingMatch, VectorDistanceMetric, VectorIndexArbiter, VectorIndexArbiterSkip, VectorIndexMdtSearchUtils, VectorIndexMetadataCache, VectorIndexOptions, VectorPostingMatch, VectorStalePolicy}
 import org.apache.hudi.common.model.{FileSlice, HoodieIndexDefinition, HoodieRecord}
 import org.apache.hudi.common.schema.HoodieSchema
 import org.apache.hudi.common.table.{HoodieTableMetaClient, TableSchemaResolver}
@@ -94,6 +94,12 @@ object IvfRaBitQMdtSearchAlgorithm extends VectorSearchAlgorithm with SparkAdapt
       compareTimestamps(covered, InstantComparison.LESSER_THAN, instant)))
     uncovered.headOption.map(first => FreshnessLag(first, uncovered.size))
   }
+
+  /** Session switch for the arbiter skip of an unchanged table; on unless set to false. */
+  private[analysis] val ARBITER_SKIP_UNCHANGED = "hoodie.vector.search.arbiter.skip.unchanged.enabled"
+
+  private def arbiterSkipEnabled(spark: SparkSession): Boolean =
+    !"false".equalsIgnoreCase(spark.conf.getOption(ARBITER_SKIP_UNCHANGED).getOrElse("true").trim)
 
   override val name: String = "ivf_rabitq_mdt"
 
@@ -386,8 +392,17 @@ object IvfRaBitQMdtSearchAlgorithm extends VectorSearchAlgorithm with SparkAdapt
     // RFC-109 RLI finalist arbiter, mandatory for correctness: exclude STALE (rewritten/moved) and
     // DELETED finalists so approximate search never serves a posting that no longer faithfully
     // represents a live row.
-    val arb = VectorIndexMdtSearchUtils.arbitrateMaterializedFinalists(
-      ctx.metadataTable, finalists, isPartitionedRecordIndex(ctx))
+    // Skipped when it cannot change the result: no write completed since the generation's bootstrap, so
+    // every posting still names its row's file group. Decided on the timeline the planner already loaded.
+    val unchangedArbitration =
+      if (arbiterSkipEnabled(spark) && !isPartitionedRecordIndex(ctx)
+        && VectorIndexArbiterSkip.noRowChangeSince(ctx.metaClient.getActiveTimeline, cache.getBootstrapInstant)) {
+        Option(VectorIndexArbiterSkip.servedAsIndexed(finalists))
+      } else {
+        None
+      }
+    val arb = unchangedArbitration.getOrElse(VectorIndexMdtSearchUtils.arbitrateMaterializedFinalists(
+      ctx.metadataTable, finalists, isPartitionedRecordIndex(ctx)))
     val kept = (arb.serve.asScala ++ arb.stale.asScala).flatMap(approximateArbitratedCandidate)
     val staleDropped = arb.staleCount - kept.count(_.getArbiterDecision == VectorIndexArbiter.Decision.STALE)
     if (staleDropped > 0L || arb.deletedCount > 0L) {
@@ -414,6 +429,7 @@ object IvfRaBitQMdtSearchAlgorithm extends VectorSearchAlgorithm with SparkAdapt
     LOG.info(
       s"[vector_search][approximate] basePath=${ctx.basePath} probedClusters=${topClusters.length} " +
         s"candidateHeapSize=$candidateHeapSize residualEncoding=$residualEncoding " +
+        s"arbiter=${if (unchangedArbitration.isDefined) "skipped" else "ran"} " +
         s"centroidProbeMs=$centroidProbeMs shardLookupMs=$shardLookupMs postingPlanMs=$postingPlanMs " +
         s"resultRddPlanMs=$resultRddPlanMs sparkAnalysisMs=$sparkAnalysisMs planMs=${elapsedMs(planStartNs)}")
     analyzedPlan
